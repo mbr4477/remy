@@ -1,4 +1,4 @@
-use crate::{loader::Loader, memmap::MemMap, storage::Storage};
+use crate::{arm::ArmCore, loader::Loader, memmap::MemMap, storage::Storage};
 
 mod arm;
 mod loader;
@@ -22,6 +22,9 @@ fn main() -> Result<(), ()> {
     mem.register(0x0, 1 << 30, Box::new(sram_mem)).unwrap();
 
     Loader::load_bin(bin_file_path, &mut mem, 0x0).unwrap();
+
+    let mut cpu = ArmCore::new(mem);
+    cpu.run();
 
     Ok(())
 }
