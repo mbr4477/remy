@@ -1,6 +1,12 @@
+pub enum AccessSize {
+    Byte,
+    HalfWord,
+    Word,
+}
+
 pub trait ReadWrite {
-    fn write32(&mut self, addr: u64, data: u32) -> Result<(), ()>;
-    fn read32(&mut self, addr: u64) -> Result<u32, ()>;
+    fn write(&mut self, addr: u64, access_size: AccessSize, data: u32) -> Result<(), ()>;
+    fn read(&mut self, addr: u64, access_size: AccessSize) -> Result<u32, ()>;
 }
 
 #[derive(Debug, PartialEq)]
@@ -78,19 +84,19 @@ impl MemMap {
 }
 
 impl ReadWrite for MemMap {
-    fn write32(&mut self, addr: u64, value: u32) -> Result<(), ()> {
+    fn write(&mut self, addr: u64, access_size: AccessSize, value: u32) -> Result<(), ()> {
         for entry in &mut self.regions {
             if (addr >= entry.start_addr) && (addr < (entry.start_addr + entry.size)) {
-                return entry.region.write32(addr, value);
+                return entry.region.write(addr, access_size, value);
             }
         }
         Ok(())
     }
 
-    fn read32(&mut self, addr: u64) -> Result<u32, ()> {
+    fn read(&mut self, addr: u64, access_size: AccessSize) -> Result<u32, ()> {
         for entry in &mut self.regions {
             if (addr >= entry.start_addr) && (addr < (entry.start_addr + entry.size)) {
-                return entry.region.read32(addr);
+                return entry.region.read(addr, access_size);
             }
         }
         Err(())
@@ -104,11 +110,11 @@ mod test {
     struct FakeRegion;
 
     impl ReadWrite for FakeRegion {
-        fn read32(&mut self, addr: u64) -> Result<u32, ()> {
+        fn read(&mut self, addr: u64, access_size: AccessSize) -> Result<u32, ()> {
             Err(())
         }
 
-        fn write32(&mut self, addr: u64, value: u32) -> Result<(), ()> {
+        fn write(&mut self, addr: u64, access_size: AccessSize, value: u32) -> Result<(), ()> {
             Err(())
         }
     }

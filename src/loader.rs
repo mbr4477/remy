@@ -1,6 +1,6 @@
 use std::fs;
 
-use crate::memmap::ReadWrite;
+use crate::memmap::{AccessSize, ReadWrite};
 
 pub struct Loader;
 
@@ -17,7 +17,9 @@ impl Loader {
                 | (contents[(i * 4) + 1] as u32) << 8
                 | (contents[(i * 4) + 2] as u32) << 16
                 | (contents[(i * 4) + 3] as u32) << 24;
-            memmap.write32(start_addr + (i * 4) as u64, val).unwrap();
+            memmap
+                .write(start_addr + (i * 4) as u64, AccessSize::Word, val)
+                .unwrap();
         }
 
         Ok(())

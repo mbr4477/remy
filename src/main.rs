@@ -1,6 +1,7 @@
 use crate::{arm::ArmCore, loader::Loader, memmap::MemMap, storage::Storage};
 
 mod arm;
+mod bitwise;
 mod loader;
 mod memmap;
 mod storage;
