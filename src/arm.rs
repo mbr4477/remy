@@ -1,7 +1,27 @@
+use std::io::stdin;
+
 use crate::{
     bitwise::ror_c,
     memmap::{AccessSize, MemMap, ReadWrite},
 };
+
+struct Flags {
+    n: bool,
+    z: bool,
+    c: bool,
+    v: bool,
+}
+
+impl Flags {
+    pub fn new() -> Self {
+        Self {
+            n: false,
+            z: false,
+            c: false,
+            v: false,
+        }
+    }
+}
 
 struct Registers {
     program_counter: u32,
@@ -22,6 +42,7 @@ impl Registers {
 pub struct ArmCore {
     memmap: MemMap,
     registers: Registers,
+    flags: Flags,
 }
 
 impl ArmCore {
@@ -29,6 +50,7 @@ impl ArmCore {
         Self {
             memmap,
             registers: Registers::new(),
+            flags: Flags::new(),
         }
     }
 
@@ -109,7 +131,18 @@ impl ArmCore {
     }
 
     fn execute_thumb2_16(&mut self, instr: u16) {
-        if (instr >> 11) == 0x9 {
+        let opcode = instr >> 11;
+        if opcode == 0x5 {
+            // CMP <Rn>, #<imm8>
+            let n = (instr >> 8) & 0x7;
+            let imm32 = instr & 0xFF;
+            let (result, carry_out) =
+                self.registers.general_purpose[n as usize].carrying_add(!(imm32 as u32), true);
+            self.flags.n = (result & 0x8000) != 0;
+            self.flags.z = (result & 0xFFFF) == 0;
+            self.flags.c = carry_out;
+            self.flags.v = carry_out;
+        } else if opcode == 0x9 {
             // LDR (literal)
             let t = (instr >> 8) & 0x7;
             let imm32 = ((instr as u32) & 0xFF) << 2;
@@ -118,6 +151,45 @@ impl ArmCore {
                 .read(
                     (self.registers.program_counter + 4 + imm32) as u64,
                     AccessSize::Word,
+                )
+                .unwrap();
+        } else if opcode == 0x1c {
+            // B
+            let mut imm32 = ((instr & 0x7FF) << 1) as i32;
+            let shift = 32 - 11;
+            imm32 = (imm32 << shift) >> shift;
+            self.registers.program_counter =
+                (self.registers.program_counter + 2).wrapping_add(imm32 as u32);
+        } else if (instr >> 12) == 0xd {
+            // B<c>
+            let cond = (instr >> 8) & 0xF;
+            let imm32 = ((instr & 0xFF) << 1) as u32;
+            if (cond == 0) && self.flags.z {
+                self.registers.program_counter += 2 + imm32;
+            }
+        } else if opcode == 0xE {
+            // STRB (immediate)
+            let t = (instr & 0x7) as usize;
+            let n = ((instr >> 3) & 0x7) as usize;
+            let imm32 = ((instr >> 6) & 0x1F) as u32;
+            let addr = self.registers.general_purpose[n] + imm32;
+            self.memmap
+                .write(
+                    addr as u64,
+                    AccessSize::Byte,
+                    self.registers.general_purpose[t] & 0xFF,
+                )
+                .unwrap();
+        } else if (instr >> 9) == 0x2a {
+            let t = (instr & 0x7) as usize;
+            let n = ((instr >> 3) & 0x7) as usize;
+            let m = ((instr >> 6) & 0x7) as usize;
+            let addr = self.registers.general_purpose[n] + self.registers.general_purpose[m];
+            self.memmap
+                .write(
+                    addr as u64,
+                    AccessSize::Byte,
+                    self.registers.general_purpose[t] & 0xFF,
                 )
                 .unwrap();
         }
@@ -137,18 +209,24 @@ impl ArmCore {
         };
 
         // Dump registers
-        println!("------------");
-        println!("SP: 0x{:08x}", self.registers.stack_pointer);
-        println!("PC: 0x{:08x}", self.registers.program_counter);
-        for i in 0..self.registers.general_purpose.len() {
-            println!("R{i} = 0x{:08x}", self.registers.general_purpose[i]);
-        }
+        // println!("------------");
+        // println!("SP: 0x{:08x}", self.registers.stack_pointer);
+        // println!("PC: 0x{:08x}", self.registers.program_counter);
+        // for i in 0..self.registers.general_purpose.len() {
+        //     println!("R{i} = 0x{:08x}", self.registers.general_purpose[i]);
+        // }
+        // println!(
+        //     "N = {}, Z = {}, C = {}, V = {}",
+        //     self.flags.n, self.flags.z, self.flags.c, self.flags.v
+        // );
     }
 
     pub fn run(&mut self) {
         self.reset();
-        self.execute_ins();
-        self.execute_ins();
-        self.execute_ins();
+        loop {
+            self.execute_ins();
+            // let mut val = String::new();
+            // stdin().read_line(&mut val).unwrap();
+        }
     }
 }
