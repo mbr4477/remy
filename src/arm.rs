@@ -1,5 +1,3 @@
-use std::io::stdin;
-
 use crate::{
     bitwise::ror_c,
     memmap::{AccessSize, MemMap, ReadWrite},
@@ -87,113 +85,123 @@ impl ArmCore {
         }
     }
 
-    fn execute_thumb2_32(&mut self, instr: u32) {
-        if (instr & 0xFDEF) == 0xF04F {
-            // MOV.W
-            let rd = ((instr >> 24) & 0xF) as u8;
-            if self.is_valid_register(rd) {
-                let imm3 = (instr >> 28) & 0x7;
-                let imm8 = (instr >> 16) & 0xFF;
-                let i = (instr >> 10) & 0x1;
-                let imm = self.expand_imm_with_c((i << 11) | (imm3 << 8) | imm8);
-                self.registers.general_purpose[rd as usize] = imm;
+    fn execute_thumb2(&mut self, instr: u32) {
+        match (instr >> 12) & 0xF {
+            0x2 => {
+                if (instr & 0xF800) == 0x2800 {
+                    // CMP <Rn>, #<imm8>
+                    let n = (instr >> 8) & 0x7;
+                    let imm32 = instr & 0xFF;
+                    let (result, carry_out) = self.registers.general_purpose[n as usize]
+                        .carrying_add(!(imm32 as u32), true);
+                    self.flags.n = (result & 0x8000) != 0;
+                    self.flags.z = (result & 0xFFFF) == 0;
+                    self.flags.c = carry_out;
+                    self.flags.v = carry_out;
+                }
+                self.registers.program_counter += 2;
             }
-            // Extract and validate the register number
-            // Decode the immediate value
-            // Check if flags should be set (and figure out how to set them)
-        } else if (instr & 0xFFF0) == 0xF810 {
-            // LDRB.W
-            let base_reg = instr & 0xF;
-            let dest_reg = instr >> 28;
-            let imm8 = (instr >> 16) & 0xFF;
-            let index = (instr >> 26) & 0x1;
-            let add = (instr >> 25) & 0x1;
-            let wback = (instr >> 24) & 0x1;
-            let offset_addr = if add == 0x1 {
-                self.registers.general_purpose[base_reg as usize] + imm8
-            } else {
-                self.registers.general_purpose[base_reg as usize] - imm8
-            };
-            let addr = if index == 0x1 {
-                offset_addr
-            } else {
-                self.registers.general_purpose[base_reg as usize]
-            };
-            if wback == 0x1 {
-                self.registers.general_purpose[base_reg as usize] = offset_addr;
+            0x4 => {
+                if (instr & 0xF800) == 0x4800 {
+                    // LDR (literal)
+                    let t = (instr >> 8) & 0x7;
+                    let imm32 = ((instr as u32) & 0xFF) << 2;
+                    self.registers.general_purpose[t as usize] = self
+                        .memmap
+                        .read(
+                            (self.registers.program_counter + 4 + imm32) as u64,
+                            AccessSize::Word,
+                        )
+                        .unwrap();
+                }
+                self.registers.program_counter += 2;
             }
-            if self.is_valid_register(base_reg as u8) && self.is_valid_register(dest_reg as u8) {
-                self.registers.general_purpose[dest_reg as usize] =
-                    self.memmap.read(addr as u64, AccessSize::Byte).unwrap();
+            0xE => {
+                if (instr & 0xF800) == 0xE000 {
+                    // B
+                    let mut imm32 = ((instr & 0x7FF) << 1) as i32;
+                    let shift = 32 - 11;
+                    imm32 = (imm32 << shift) >> shift;
+                    self.registers.program_counter =
+                        (self.registers.program_counter + 2).wrapping_add(imm32 as u32);
+                }
+                self.registers.program_counter += 2;
             }
-        }
-        self.registers.program_counter += 4;
-    }
-
-    fn execute_thumb2_16(&mut self, instr: u16) {
-        let opcode = instr >> 11;
-        if opcode == 0x5 {
-            // CMP <Rn>, #<imm8>
-            let n = (instr >> 8) & 0x7;
-            let imm32 = instr & 0xFF;
-            let (result, carry_out) =
-                self.registers.general_purpose[n as usize].carrying_add(!(imm32 as u32), true);
-            self.flags.n = (result & 0x8000) != 0;
-            self.flags.z = (result & 0xFFFF) == 0;
-            self.flags.c = carry_out;
-            self.flags.v = carry_out;
-        } else if opcode == 0x9 {
-            // LDR (literal)
-            let t = (instr >> 8) & 0x7;
-            let imm32 = ((instr as u32) & 0xFF) << 2;
-            self.registers.general_purpose[t as usize] = self
-                .memmap
-                .read(
-                    (self.registers.program_counter + 4 + imm32) as u64,
-                    AccessSize::Word,
-                )
-                .unwrap();
-        } else if opcode == 0x1c {
-            // B
-            let mut imm32 = ((instr & 0x7FF) << 1) as i32;
-            let shift = 32 - 11;
-            imm32 = (imm32 << shift) >> shift;
-            self.registers.program_counter =
-                (self.registers.program_counter + 2).wrapping_add(imm32 as u32);
-        } else if (instr >> 12) == 0xd {
-            // B<c>
-            let cond = (instr >> 8) & 0xF;
-            let imm32 = ((instr & 0xFF) << 1) as u32;
-            if (cond == 0) && self.flags.z {
-                self.registers.program_counter += 2 + imm32;
+            0xd => {
+                // B<c>
+                let cond = (instr >> 8) & 0xF;
+                let imm32 = ((instr & 0xFF) << 1) as u32;
+                if (cond == 0) && self.flags.z {
+                    self.registers.program_counter += 2 + imm32;
+                }
+                self.registers.program_counter += 2;
             }
-        } else if opcode == 0xE {
-            // STRB (immediate)
-            let t = (instr & 0x7) as usize;
-            let n = ((instr >> 3) & 0x7) as usize;
-            let imm32 = ((instr >> 6) & 0x1F) as u32;
-            let addr = self.registers.general_purpose[n] + imm32;
-            self.memmap
-                .write(
-                    addr as u64,
-                    AccessSize::Byte,
-                    self.registers.general_purpose[t] & 0xFF,
-                )
-                .unwrap();
-        } else if (instr >> 9) == 0x2a {
-            let t = (instr & 0x7) as usize;
-            let n = ((instr >> 3) & 0x7) as usize;
-            let m = ((instr >> 6) & 0x7) as usize;
-            let addr = self.registers.general_purpose[n] + self.registers.general_purpose[m];
-            self.memmap
-                .write(
-                    addr as u64,
-                    AccessSize::Byte,
-                    self.registers.general_purpose[t] & 0xFF,
-                )
-                .unwrap();
-        }
-        self.registers.program_counter += 2;
+            0x7 => {
+                if (instr & 0xF800) == 0x7000 {
+                    // STRB (immediate)
+                    let t = (instr & 0x7) as usize;
+                    let n = ((instr >> 3) & 0x7) as usize;
+                    let imm32 = ((instr >> 6) & 0x1F) as u32;
+                    let addr = self.registers.general_purpose[n] + imm32;
+                    self.memmap
+                        .write(
+                            addr as u64,
+                            AccessSize::Byte,
+                            self.registers.general_purpose[t] & 0xFF,
+                        )
+                        .unwrap();
+                    self.registers.program_counter += 2;
+                }
+            }
+            0xF => {
+                if (instr & 0xFDEF) == 0xF04F {
+                    // MOV.W
+                    let rd = ((instr >> 24) & 0xF) as u8;
+                    if self.is_valid_register(rd) {
+                        let imm3 = (instr >> 28) & 0x7;
+                        let imm8 = (instr >> 16) & 0xFF;
+                        let i = (instr >> 10) & 0x1;
+                        let imm = self.expand_imm_with_c((i << 11) | (imm3 << 8) | imm8);
+                        self.registers.general_purpose[rd as usize] = imm;
+                    }
+                    // Extract and validate the register number
+                    // Decode the immediate value
+                    // Check if flags should be set (and figure out how to set them)
+                    self.registers.program_counter += 4;
+                } else if (instr & 0xFFF0) == 0xF810 {
+                    // LDRB.W
+                    let base_reg = instr & 0xF;
+                    let dest_reg = instr >> 28;
+                    let imm8 = (instr >> 16) & 0xFF;
+                    let index = (instr >> 26) & 0x1;
+                    let add = (instr >> 25) & 0x1;
+                    let wback = (instr >> 24) & 0x1;
+                    let offset_addr = if add == 0x1 {
+                        self.registers.general_purpose[base_reg as usize] + imm8
+                    } else {
+                        self.registers.general_purpose[base_reg as usize] - imm8
+                    };
+                    let addr = if index == 0x1 {
+                        offset_addr
+                    } else {
+                        self.registers.general_purpose[base_reg as usize]
+                    };
+                    if wback == 0x1 {
+                        self.registers.general_purpose[base_reg as usize] = offset_addr;
+                    }
+                    if self.is_valid_register(base_reg as u8)
+                        && self.is_valid_register(dest_reg as u8)
+                    {
+                        self.registers.general_purpose[dest_reg as usize] =
+                            self.memmap.read(addr as u64, AccessSize::Byte).unwrap();
+                    }
+                    self.registers.program_counter += 4;
+                }
+            }
+            _ => {
+                panic!("Unknown instruction 0x{:08x}", instr);
+            }
+        };
     }
 
     fn execute_ins(&mut self) {
@@ -202,12 +210,7 @@ impl ArmCore {
             .memmap
             .read(half_word_addr as u64, AccessSize::Word)
             .unwrap();
-        let top_five = word & 0xF800;
-        match top_five {
-            0xE800 | 0xF000 | 0xF800 => self.execute_thumb2_32(word),
-            _ => self.execute_thumb2_16((word & 0xFFFF) as u16),
-        };
-
+        self.execute_thumb2(word);
         // Dump registers
         // println!("------------");
         // println!("SP: 0x{:08x}", self.registers.stack_pointer);
@@ -225,8 +228,6 @@ impl ArmCore {
         self.reset();
         loop {
             self.execute_ins();
-            // let mut val = String::new();
-            // stdin().read_line(&mut val).unwrap();
         }
     }
 }
